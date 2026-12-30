@@ -64,6 +64,7 @@ header{position:sticky;top:0;z-index:100;height:88px;background:rgba(255,255,255
   </div>
 
   <div id="adminContent" style="display:none">
+  <div class="admin-card"><h2>Aufrufe der Gästemappe</h2><p id="viewStats">Wird geladen …</p></div>
   <div class="admin-actions" style="justify-content:flex-end;margin-bottom:18px"><span class="hint" id="authStatus" style="margin:0 10px 0 0;align-self:center"></span><button class="secondary" onclick="logout()">Abmelden</button></div>
 
   <div class="admin-tabs" id="adminTabs">
@@ -209,7 +210,7 @@ header{position:sticky;top:0;z-index:100;height:88px;background:rgba(255,255,255
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-auth.js";
-import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-firestore.js";
+import { getFirestore, doc, setDoc, onSnapshot, getDoc, increment } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-firestore.js";
 
 const firebaseConfig={apiKey:"AIzaSyCbx-IfrBCTAC1QS0hosp9xLd5CO5HflIw",authDomain:"hotel-engel-am-see-gaestemappe.firebaseapp.com",projectId:"hotel-engel-am-see-gaestemappe",storageBucket:"hotel-engel-am-see-gaestemappe.firebasestorage.app",messagingSenderId:"254143213047",appId:"1:254143213047:web:f67023c60db1329d04d2f2"};
 const fbApp=initializeApp(firebaseConfig);
@@ -236,6 +237,28 @@ async function incrementEmailUsage(){
   try{await setDoc(usageRef,{month:mk,count:used});}catch(e){}
 }
 let isAuthed=false;
+
+/* ---------- Aufrufzähler: je Gerät einmal pro Tag, Team-Geräte zählen nicht ---------- */
+function dayKey(back){const d=new Date();d.setDate(d.getDate()-back);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+async function countView(){
+  const today=dayKey(0);
+  try{
+    if(new URLSearchParams(location.search).has('team')){localStorage.setItem('engelTeam','1');return;}
+    if(localStorage.getItem('engelTeam')||localStorage.getItem('engelView')===today)return;
+    localStorage.setItem('engelView',today);
+  }catch(e){}
+  try{await setDoc(doc(db,'views',today),{count:increment(1)},{merge:true});}catch(e){console.warn('Zähler:',e);}
+}
+async function renderViews(){
+  const el=document.getElementById('viewStats');if(!el)return;
+  try{
+    const snaps=await Promise.all(Array.from({length:30},(_,i)=>getDoc(doc(db,'views',dayKey(i)))));
+    const n=snaps.map(x=>x.exists()?x.data().count||0:0);
+    const sum=days=>n.slice(0,days).reduce((a,b)=>a+b,0);
+    el.textContent=`Geöffnet: heute ${sum(1)} · letzte 7 Tage ${sum(7)} · letzte 30 Tage ${sum(30)}`;
+  }catch(e){el.textContent='Aufrufzahlen konnten nicht geladen werden (Firestore-Regel prüfen).';}
+}
+countView();
 
 const defaultData={title:'Du. Dein See. Dein Engel.',intro:'Schön, dass Sie bei uns sind. Wir wünschen Ihnen eine erholsame Zeit am See.',phone:'+49 7543 9330',image:'https://images.unsplash.com/photo-1500534623283-312aade485b7?auto=format&fit=crop&w=1800&q=85',brandName:'engel',brandSub:'am See',logo:'https://i.postimg.cc/GmnMRxHf/Bildschirmfoto-2026-09-01-um-16-23-21-removebg-preview.png',favicon:'',wifiSsid:'',wifiPassword:'',
 fonts:{headingGoogleFont:'',headingFontData:'',bodyGoogleFont:'',bodyFontData:''},
@@ -680,7 +703,7 @@ onAuthStateChanged(auth,user=>{
   document.getElementById('loginPanel').style.display=isAuthed?'none':'block';
   document.getElementById('adminContent').style.display=isAuthed?'block':'none';
   document.getElementById('authStatus').textContent=isAuthed?('Angemeldet als '+user.email):'';
-  if(isAuthed)renderAdmin();
+  if(isAuthed){renderAdmin();renderViews();}
 });
 function login(){
   const email=document.getElementById('loginEmail').value.trim();
@@ -772,7 +795,7 @@ function cardEditor(si,c,ci){
       <div class="field"><label>DETAIL-TITEL</label><input data-si="${si}" data-ci="${ci}" data-key="detailTitle" value="${esc(c.detailTitle||c.title)}"></div>
     </div>
     <div class="field"><label>DETAIL-INHALT</label><textarea class="detail-editor" data-si="${si}" data-ci="${ci}" data-key="detail">${esc(c.detail)}</textarea></div>
-    <p class="hint">Im Detail-Inhalt sind einfache HTML-Tags wie &lt;h3&gt;, &lt;p&gt; und &lt;a&gt; möglich.</p>
+    <p class="hint">Text markieren und auf einen Knopf über dem Feld klicken, um ihn zu formatieren.</p>
   </div>`;
 }
 
@@ -1074,5 +1097,51 @@ if(new URLSearchParams(location.search).has('team')){
   showAdmin();
 }
 </script>
-<script src="formatleiste.js"></script>
+<script>
+// Formatierungsleiste für alle Textfelder im Bearbeiten-Bereich.
+(() => {
+  const BUTTONS = [
+    ['Fett', s => `<strong>${s}</strong>`],
+    ['Kursiv', s => `<em>${s}</em>`],
+    ['Überschrift', s => `<h3>${s}</h3>`],
+    ['Absatz', s => `<p>${s}</p>`],
+    ['Liste', s => `<ul>\n${s.split('\n').filter(l => l.trim()).map(l => `  <li>${l.trim()}</li>`).join('\n') || '  <li></li>'}\n</ul>`],
+    ['Zeilenumbruch', s => `${s}<br>`]
+  ];
+
+  const style = document.createElement('style');
+  style.textContent = `
+    .fmt-bar { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0; }
+    .fmt-bar button { font:inherit; font-size:14px; padding:6px 10px; cursor:pointer;
+      background:transparent; color:inherit; border:1px solid currentColor; border-radius:4px; }`;
+  document.head.appendChild(style);
+
+  function addBar(field) {
+    if (field.dataset.fmt) return;
+    field.dataset.fmt = '1';
+    const bar = document.createElement('div');
+    bar.className = 'fmt-bar';
+    for (const [label, wrap] of BUTTONS) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.addEventListener('click', () => {
+        const { selectionStart: start, selectionEnd: end, value } = field;
+        const text = wrap(value.slice(start, end));
+        field.setRangeText(text, start, end, 'end');
+        field.focus();
+        // damit die Speicherlogik die Änderung mitbekommt
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      bar.appendChild(button);
+    }
+    field.before(bar);
+  }
+
+  const scan = () => document.querySelectorAll('textarea').forEach(addBar);
+  scan();
+  // auch Felder erfassen, die erst nach dem Login erscheinen
+  new MutationObserver(scan).observe(document.body, { childList: true, subtree: true });
+})();
+</script>
 </body></html>
