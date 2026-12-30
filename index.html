@@ -247,7 +247,7 @@ async function countView(){
     if(localStorage.getItem('engelTeam')||localStorage.getItem('engelView')===today)return;
     localStorage.setItem('engelView',today);
   }catch(e){}
-  try{await setDoc(doc(db,'views',today),{count:increment(1)},{merge:true});}catch(e){console.warn('Zähler:',e);}
+  try{await setDoc(doc(db,'views',today),{count:increment(1)},{merge:true});}catch(e){try{localStorage.removeItem('engelView');}catch(_){}console.warn('Zähler:',e);}
 }
 async function renderViews(){
   const el=document.getElementById('viewStats');if(!el)return;
